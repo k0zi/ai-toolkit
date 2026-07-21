@@ -1806,15 +1806,6 @@ class BaseSDTrainProcess(BaseTrainProcess):
         text_encoder = self.sd.text_encoder
         noise_scheduler = self.sd.noise_scheduler
 
-        if self.train_config.xformers:
-            vae.enable_xformers_memory_efficient_attention()
-            unet.enable_xformers_memory_efficient_attention()
-            if isinstance(text_encoder, list):
-                for te in text_encoder:
-                    # if it has it
-                    if hasattr(te, 'enable_xformers_memory_efficient_attention'):
-                        te.enable_xformers_memory_efficient_attention()
-        
         if self.train_config.attention_backend != 'native':
             if hasattr(vae, 'set_attention_backend'):
                 vae.set_attention_backend(self.train_config.attention_backend)
@@ -1831,24 +1822,6 @@ class BaseSDTrainProcess(BaseTrainProcess):
             torch.backends.cuda.enable_math_sdp(True)
             torch.backends.cuda.enable_flash_sdp(True)
             torch.backends.cuda.enable_mem_efficient_sdp(True)
-        
-        # # check if we have sage and is flux
-        # if self.sd.is_flux:
-        #     # try_to_activate_sage_attn()
-        #     try:
-        #         from sageattention import sageattn
-        #         from toolkit.models.flux_sage_attn import FluxSageAttnProcessor2_0
-        #         model: FluxTransformer2DModel = self.sd.unet
-        #         # enable sage attention on each block
-        #         for block in model.transformer_blocks:
-        #             processor = FluxSageAttnProcessor2_0()
-        #             block.attn.set_processor(processor)
-        #         for block in model.single_transformer_blocks:
-        #             processor = FluxSageAttnProcessor2_0()
-        #             block.attn.set_processor(processor)
-                    
-        #     except ImportError:
-        #         print_acc("sage attention is not installed. Using SDP instead")
 
         if self.train_config.gradient_checkpointing:
             # if has method enable_gradient_checkpointing
@@ -1874,8 +1847,6 @@ class BaseSDTrainProcess(BaseTrainProcess):
             self.sd.refiner_unet.to(self.device_torch, dtype=dtype)
             self.sd.refiner_unet.requires_grad_(False)
             self.sd.refiner_unet.eval()
-            if self.train_config.xformers:
-                self.sd.refiner_unet.enable_xformers_memory_efficient_attention()
             if self.train_config.gradient_checkpointing:
                 self.sd.refiner_unet.enable_gradient_checkpointing()
 

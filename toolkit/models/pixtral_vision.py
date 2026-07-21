@@ -1,15 +1,30 @@
 import math
-from typing import List, Optional, Tuple, Any, Union, TYPE_CHECKING
+from typing import List, Optional, Tuple, Any, Union
 import os
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from dataclasses import dataclass
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
 import json
 
-if TYPE_CHECKING:
-    from xformers.ops.fmha.attn_bias import BlockDiagonalMask
+
+def build_block_diagonal_mask(seqlens: List[int], device: torch.device) -> torch.Tensor:
+    """
+    Builds a boolean block-diagonal attention mask (True = attend) of shape
+    (1, 1, S, S) from a list of per-image sequence lengths, where S = sum(seqlens).
+    Tokens may only attend to other tokens from the same image. Pure PyTorch
+    equivalent of xformers' BlockDiagonalMask.from_seqlens(...).materialize(...).
+    """
+    total = sum(seqlens)
+    mask = torch.zeros(total, total, dtype=torch.bool, device=device)
+    start = 0
+    for length in seqlens:
+        end = start + length
+        mask[start:end, start:end] = True
+        start = end
+    return mask[None, None, :, :]
 
 
 class RMSNorm(torch.nn.Module):
@@ -87,9 +102,8 @@ class Attention(nn.Module):
             x: torch.Tensor,
             freqs_cis: torch.Tensor,
             cache: Optional[Any] = None,
-            mask: Optional['BlockDiagonalMask'] = None,
+            mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        from xformers.ops.fmha import memory_efficient_attention
         assert mask is None or cache is None
         seqlen_sum, _ = x.shape
 
@@ -115,11 +129,13 @@ class Attention(nn.Module):
         # Repeat keys and values to match number of query heads
         key, val = repeat_kv(key, val, self.repeats, dim=1)
 
-        # xformers requires (B=1, S, H, D)
-        xq, key, val = xq[None, ...], key[None, ...], val[None, ...]
-        output = memory_efficient_attention(
-            xq, key, val, mask if cache is None else cache.mask)
-        output = output.view(seqlen_sum, self.n_heads * self.head_dim)
+        # scaled_dot_product_attention expects (B, H, S, D)
+        xq = xq[None, ...].transpose(1, 2)
+        key = key[None, ...].transpose(1, 2)
+        val = val[None, ...].transpose(1, 2)
+        attn_mask = mask if cache is None else cache.mask
+        output = F.scaled_dot_product_attention(xq, key, val, attn_mask=attn_mask)
+        output = output.transpose(1, 2).reshape(seqlen_sum, self.n_heads * self.head_dim)
 
         assert isinstance(output, torch.Tensor)
 
@@ -157,9 +173,9 @@ class TransformerBlock(nn.Module):
             x: torch.Tensor,
             freqs_cis: torch.Tensor,
             cache: Optional[Any] = None,
-            mask: Optional['BlockDiagonalMask'] = None,
+            mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        r = self.attention.forward(self.attention_norm(x), freqs_cis, cache)
+        r = self.attention.forward(self.attention_norm(x), freqs_cis, cache, mask)
         h = x + r
         r = self.feed_forward.forward(self.ffn_norm(h))
         out = h + r
@@ -319,7 +335,6 @@ class PixtralVisionEncoder(nn.Module):
             self,
             images: List[torch.Tensor],
     ) -> torch.Tensor:
-        from xformers.ops.fmha.attn_bias import BlockDiagonalMask
         """
         Args:
             images: list of N_img images of variable sizes, each of shape (C, H, W)
@@ -346,8 +361,9 @@ class PixtralVisionEncoder(nn.Module):
         freqs_cis = self.freqs_cis[positions[:, 0], positions[:, 1]]
 
         # pass through Transformer with a block diagonal mask delimiting images
-        mask = BlockDiagonalMask.from_seqlens(
+        mask = build_block_diagonal_mask(
             [p.shape[-2] * p.shape[-1] for p in patch_embeds_list],
+            device=self.device,
         )
         out = self.transformer(patch_embeds, mask=mask, freqs_cis=freqs_cis)
 
@@ -390,7 +406,7 @@ class VisionTransformerBlocks(nn.Module):
     def forward(
             self,
             x: torch.Tensor,
-            mask: 'BlockDiagonalMask',
+            mask: torch.Tensor,
             freqs_cis: Optional[torch.Tensor],
     ) -> torch.Tensor:
         for layer in self.layers:

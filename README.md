@@ -63,7 +63,8 @@ AI Toolkit is an easy to use all in one training suite for diffusion models. I t
 
 Requirements:
 - python >=3.10 (3.12 recommended)
-- Nvidia GPU with enough ram to do what you need
+- AMD GPU with ROCm support and enough vram to do what you need
+- ROCm kernel driver + runtime installed (see [ROCm install docs](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/))
 - python venv
 - git
 
@@ -74,24 +75,22 @@ git clone https://github.com/ostris/ai-toolkit.git
 cd ai-toolkit
 python3 -m venv venv
 source venv/bin/activate
-# install torch first
-pip3 install --no-cache-dir torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+# install torch first (ROCm build)
+pip3 install --no-cache-dir torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/rocm6.4
 pip3 install -r requirements.txt
 ```
-
-For devices running **DGX OS** (including DGX Spark), follow [these](dgx_instructions.md) instructions.
 
 
 Windows:
 
-If you are having issues with Windows. I recommend using the easy install script at [https://github.com/Tavris1/AI-Toolkit-Easy-Install](https://github.com/Tavris1/AI-Toolkit-Easy-Install)
+ROCm on Windows is far less mature than on Linux; a native Linux install (or WSL2 with ROCm) is strongly recommended. If you want to try it anyway:
 
 ```bash
 git clone https://github.com/ostris/ai-toolkit.git
 cd ai-toolkit
 python -m venv venv
 .\venv\Scripts\activate
-pip install --no-cache-dir torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+pip install --no-cache-dir torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/rocm6.4
 pip install -r requirements.txt
 ```
 

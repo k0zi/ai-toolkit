@@ -102,6 +102,22 @@ class FakeTextEncoder(torch.nn.Module):
     def device(self, value):
         self._device = value
 
+    def to(self, *args, **kwargs):
+        # this module has no real params/buffers, so nn.Module.to() would
+        # otherwise silently ignore the device/dtype passed in here
+        device = kwargs.get('device', None)
+        dtype = kwargs.get('dtype', None)
+        for arg in args:
+            if isinstance(arg, (str, torch.device)):
+                device = arg
+            elif isinstance(arg, torch.dtype):
+                dtype = arg
+        if device is not None:
+            self.device = device
+        if dtype is not None:
+            self.dtype = dtype
+        return self
+
     # mimic to from torch
     def to(self, *args, **kwargs):
         # pull out dtype and device if they exist

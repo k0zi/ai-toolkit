@@ -53,13 +53,29 @@ class FakeCLIP(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.dtype = torch.bfloat16
-        self.device = 'cuda'
+        self.device = 'cpu'
         self.text_model = None
         self.tokenizer = None
         self.model_max_length = 77
 
+    def to(self, *args, **kwargs):
+        # this module has no real params/buffers, so nn.Module.to() would
+        # otherwise silently ignore the device/dtype passed in here
+        device = kwargs.get('device', None)
+        dtype = kwargs.get('dtype', None)
+        for arg in args:
+            if isinstance(arg, (str, torch.device)):
+                device = arg
+            elif isinstance(arg, torch.dtype):
+                dtype = arg
+        if device is not None:
+            self.device = device
+        if dtype is not None:
+            self.dtype = dtype
+        return self
+
     def forward(self, *args, **kwargs):
-        return torch.zeros(1, 1, 1).to(self.device)
+        return torch.zeros(1, 1, 1, dtype=self.dtype).to(self.device)
 
 
 class ChromaModel(BaseModel):

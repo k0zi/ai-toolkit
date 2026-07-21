@@ -39,7 +39,6 @@ config:
         max_denoising_steps: 1000
         batch_size: 4
         dtype: bf16
-        xformers: true
         min_snr_gamma: 5.0
 #        skip_first_sample: true
         noise_offset: 0.0 # not needed for this

@@ -61,16 +61,23 @@ def get_optimizer(
 
         optimizer = Adam8bit(params, lr=learning_rate, eps=1e-6, decouple=True, **optimizer_params)
     elif lower_type.endswith("8bit"):
-        import bitsandbytes
-
+        # pure PyTorch 8-bit optimizers (no bitsandbytes / compiled CUDA kernels,
+        # so these work the same on ROCm, CUDA, or CPU)
         if lower_type == "adam8bit":
-            return bitsandbytes.optim.Adam8bit(params, lr=learning_rate, eps=1e-6, **optimizer_params)
-        if lower_type == "ademamix8bit":
-            return bitsandbytes.optim.AdEMAMix8bit(params, lr=learning_rate, eps=1e-6, **optimizer_params)
+            from toolkit.optimizers.adam8bit import Adam8bit
+            return Adam8bit(params, lr=learning_rate, eps=1e-6, decouple=False, **optimizer_params)
         elif lower_type == "adamw8bit":
-            return bitsandbytes.optim.AdamW8bit(params, lr=learning_rate, eps=1e-6, **optimizer_params)
+            from toolkit.optimizers.adam8bit import Adam8bit
+            return Adam8bit(params, lr=learning_rate, eps=1e-6, decouple=True, **optimizer_params)
+        elif lower_type == "ademamix8bit":
+            from toolkit.optimizers.ademamix8bit import AdEMAMix8bit
+            return AdEMAMix8bit(params, lr=learning_rate, eps=1e-6, **optimizer_params)
         elif lower_type == "lion8bit":
-            return bitsandbytes.optim.Lion8bit(params, lr=learning_rate, **optimizer_params)
+            # no bitsandbytes-free 8-bit Lion implementation exists yet; fall back to
+            # full-precision Lion rather than depending on bitsandbytes' CUDA kernels
+            from lion_pytorch import Lion
+            print("Note: lion8bit falls back to full-precision Lion (no bitsandbytes dependency).")
+            return Lion(params, lr=learning_rate, **optimizer_params)
         else:
             raise ValueError(f'Unknown optimizer type {optimizer_type}')
     elif lower_type == 'adam':

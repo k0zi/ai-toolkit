@@ -97,14 +97,13 @@ async function getMacGpuInfo(): Promise<MacGpuResult | null> {
 async function getGpuInfo() {
   // Get platform
   const platform = os.platform();
-  const isWindows = platform === 'win32';
   const isMac = platform === 'darwin';
 
   if (isMac) {
     const macGpu = await getMacGpuInfo();
     if (macGpu) {
       return {
-        hasNvidiaSmi: false,
+        hasGpuSmi: false,
         isMac: true,
         gpus: [
           {
@@ -129,30 +128,30 @@ async function getGpuInfo() {
       };
     }
     return {
-      hasNvidiaSmi: false,
+      hasGpuSmi: false,
       isMac: true,
       gpus: [],
       error: 'Could not read Mac GPU stats',
     };
   }
 
-  // Check if nvidia-smi is available
-  const hasNvidiaSmi = await checkNvidiaSmi(isWindows);
+  // Check if rocm-smi is available
+  const hasRocmSmi = await checkRocmSmi();
 
-  if (!hasNvidiaSmi) {
+  if (!hasRocmSmi) {
     return {
-      hasNvidiaSmi: false,
+      hasGpuSmi: false,
       isMac: false,
       gpus: [],
-      error: 'nvidia-smi not found or not accessible',
+      error: 'rocm-smi not found or not accessible',
     };
   }
 
   // Get GPU stats
-  const gpuStats = await getGpuStats(isWindows);
+  const gpuStats = await getGpuStats();
 
   return {
-    hasNvidiaSmi: true,
+    hasGpuSmi: true,
     gpus: gpuStats,
   };
 }
@@ -162,10 +161,10 @@ export async function GET() {
     const gpuInfo = await cached('gpu-info', getGpuInfo);
     return NextResponse.json(gpuInfo);
   } catch (error) {
-    console.error('Error fetching NVIDIA GPU stats:', error);
+    console.error('Error fetching AMD GPU stats:', error);
     return NextResponse.json(
       {
-        hasNvidiaSmi: false,
+        hasGpuSmi: false,
         isMac: false,
         gpus: [],
         error: `Failed to fetch GPU stats: ${error instanceof Error ? error.message : String(error)}`,
@@ -175,82 +174,112 @@ export async function GET() {
   }
 }
 
-async function checkNvidiaSmi(isWindows: boolean): Promise<boolean> {
+async function checkRocmSmi(): Promise<boolean> {
   try {
-    if (isWindows) {
-      // Check if nvidia-smi is available on Windows
-      // It's typically located in C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe
-      // but we'll just try to run it directly as it may be in PATH
-      await execAsync('nvidia-smi -L');
-    } else {
-      // Linux/macOS check
-      await execAsync('which nvidia-smi');
-    }
+    await execAsync('which rocm-smi');
     return true;
   } catch (error) {
     return false;
   }
 }
 
-async function getGpuStats(isWindows: boolean) {
-  // Command is the same for both platforms, but the path might be different
-  const command =
-    'nvidia-smi --query-gpu=index,name,driver_version,temperature.gpu,utilization.gpu,utilization.memory,memory.total,memory.free,memory.used,power.draw,power.limit,clocks.current.graphics,clocks.current.memory,fan.speed --format=csv,noheader,nounits';
+// rocm-smi's JSON key names have shifted across ROCm releases (e.g. "Temperature (Sensor edge) (C)"
+// vs "Temperature (Sensor junction) (C)"), so rather than depend on one exact key, scan for the
+// first key that contains all of the given (case-insensitive) substrings and pull the first
+// number out of its value.
+function findNumber(entry: Record<string, string>, mustInclude: string[]): number | null {
+  for (const [key, value] of Object.entries(entry)) {
+    const lowerKey = key.toLowerCase();
+    if (mustInclude.every(part => lowerKey.includes(part))) {
+      const match = String(value).match(/-?\d+(\.\d+)?/);
+      if (match) return parseFloat(match[0]);
+    }
+  }
+  return null;
+}
 
-  // Execute command
-  const { stdout } = await execAsync(command, {
-    env: { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' },
+function findString(entry: Record<string, string>, mustInclude: string[]): string | null {
+  for (const [key, value] of Object.entries(entry)) {
+    const lowerKey = key.toLowerCase();
+    if (mustInclude.every(part => lowerKey.includes(part))) {
+      return String(value);
+    }
+  }
+  return null;
+}
+
+async function getGpuStats() {
+  // --showallinfo pulls every metric rocm-smi knows about for each card; we then pick out the
+  // fields we care about defensively since exact key names vary between ROCm versions.
+  const { stdout } = await execAsync('rocm-smi --showallinfo --json', {
+    env: { ...process.env },
   });
 
-  // Parse CSV output
-  const gpus = stdout
-    .trim()
-    .split('\n')
-    .map(line => {
-      const [
-        index,
-        name,
-        driverVersion,
-        temperature,
-        gpuUtil,
-        memoryUtil,
-        memoryTotal,
-        memoryFree,
-        memoryUsed,
-        powerDraw,
-        powerLimit,
-        clockGraphics,
-        clockMemory,
-        fanSpeed,
-      ] = line.split(', ').map(item => item.trim());
+  let parsed: Record<string, Record<string, string>>;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
 
-      return {
-        index: parseInt(index),
-        name,
-        driverVersion,
-        temperature: parseInt(temperature),
-        utilization: {
-          gpu: parseInt(gpuUtil),
-          memory: parseInt(memoryUtil),
-        },
-        memory: {
-          total: parseInt(memoryTotal),
-          free: parseInt(memoryFree),
-          used: parseInt(memoryUsed),
-        },
-        power: {
-          draw: parseFloat(powerDraw),
-          limit: parseFloat(powerLimit),
-        },
-        clocks: {
-          graphics: parseInt(clockGraphics),
-          memory: parseInt(clockMemory),
-        },
-        fan: {
-          speed: parseInt(fanSpeed) || 0, // Some GPUs might not report fan speed, default to 0
-        },
-      };
-    });
+  const cardEntries = Object.entries(parsed).filter(([key]) => /^card\d+$/i.test(key));
 
-  return gpus;
+  return cardEntries.map(([cardKey, entry], idx) => {
+    const index = parseInt(cardKey.replace(/\D/g, ''), 10) || idx;
+
+    const name =
+      findString(entry, ['card', 'model']) ||
+      findString(entry, ['card', 'series']) ||
+      findString(entry, ['device', 'name']) ||
+      'AMD GPU';
+
+    const driverVersion = findString(entry, ['driver', 'version']) || 'unknown';
+
+    const temperature = findNumber(entry, ['temperature', 'edge']) ?? findNumber(entry, ['temperature']) ?? 0;
+
+    const gpuUtil = findNumber(entry, ['gpu', 'use']) ?? 0;
+    const memUtil = findNumber(entry, ['memory', 'use']) ?? findNumber(entry, ['gpu', 'memory', 'use']) ?? 0;
+
+    // rocm-smi reports VRAM in bytes; convert to MiB to match the shape the frontend expects
+    const memTotalBytes = findNumber(entry, ['vram', 'total', 'memory']) ?? 0;
+    const memUsedBytes = findNumber(entry, ['vram', 'total', 'used', 'memory']) ?? findNumber(entry, ['vram', 'used']) ?? 0;
+    const memTotal = Math.round(memTotalBytes / (1024 * 1024));
+    const memUsed = Math.round(memUsedBytes / (1024 * 1024));
+    const memFree = Math.max(memTotal - memUsed, 0);
+
+    const powerDraw = findNumber(entry, ['power', 'w)']) ?? findNumber(entry, ['power']) ?? 0;
+    const powerLimit = findNumber(entry, ['power', 'cap']) ?? 0;
+
+    const clockGraphics = findNumber(entry, ['sclk']) ?? 0;
+    const clockMemory = findNumber(entry, ['mclk']) ?? 0;
+
+    const fanSpeed = findNumber(entry, ['fan', 'speed', '%']) ?? 0;
+
+    return {
+      index,
+      name,
+      driverVersion,
+      temperature: Math.round(temperature),
+      utilization: {
+        gpu: Math.round(gpuUtil),
+        memory: Math.round(memUtil),
+      },
+      memory: {
+        total: memTotal,
+        free: memFree,
+        used: memUsed,
+      },
+      power: {
+        draw: powerDraw,
+        limit: powerLimit,
+      },
+      clocks: {
+        graphics: Math.round(clockGraphics),
+        memory: Math.round(clockMemory),
+      },
+      fan: {
+        speed: Math.round(fanSpeed),
+      },
+    };
+  });
 }

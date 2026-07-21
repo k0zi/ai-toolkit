@@ -1,12 +1,9 @@
-FROM nvidia/cuda:12.8.1-devel-ubuntu24.04
+FROM rocm/dev-ubuntu-24.04:6.4
 
 LABEL authors="jaret"
 
 # Set noninteractive to avoid timezone prompts
 ENV DEBIAN_FRONTEND=noninteractive
-
-# ref https://en.wikipedia.org/wiki/CUDA
-ENV TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0 10.0 12.0"
 
 # Install dependencies
 RUN apt-get update && apt-get install --no-install-recommends -y \
@@ -24,7 +21,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
     ffmpeg \
     tmux \
     htop \
-    nvtop \
+    radeontop \
     python3-opencv \
     openssh-client \
     openssh-server \
@@ -49,7 +46,7 @@ WORKDIR /app
 RUN ln -s /usr/bin/python3 /usr/bin/python
 
 # install pytorch before cache bust to avoid redownloading pytorch
-RUN pip install --no-cache-dir torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cu128 --break-system-packages
+RUN pip install --no-cache-dir torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/rocm6.4 --break-system-packages
 
 WORKDIR /app/ai-toolkit
 
